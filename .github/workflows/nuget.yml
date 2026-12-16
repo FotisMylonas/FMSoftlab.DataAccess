@@ -1,46 +1,87 @@
-name: "Deploy to Nuget"
+name: Deploy to NuGet
 
 on:
   push:
     tags:
-    - 'v*'
+      - 'v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nuget-publish-${{ github.ref }}
+  cancel-in-progress: false
 
 env:
-  PROJECT_PATH: 'FMSoftlab.DataAccess\FMSoftlab.DataAccess.csproj'
-  PACKAGE_OUTPUT_DIRECTORY: ${{ github.workspace }}\output
+  PROJECT_PATH: 'FMSoftlab.DataAccess/FMSoftlab.DataAccess.csproj'
+  PACKAGE_OUTPUT_DIRECTORY: '${{ runner.temp }}/nupkgs'
   NUGET_SOURCE_URL: 'https://api.nuget.org/v3/index.json'
 
 jobs:
   deploy:
-    name: 'Deploy'
-    runs-on: 'windows-latest'
+    name: Build, Pack & Publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+
     steps:
-    - name: 'Checkout'
-      uses: actions/checkout@v2
+      - name: Checkout
+        uses: actions/checkout@v4
 
-    - name: 'Get version'
-      id: version
-      uses: battila7/get-version-action@v2
-        
-    - name: Update Version in .csproj
-      run: |
-        sed -i "s|<Version>.*</Version>|<Version>${{ steps.version.outputs.version-without-v }}</Version>|" ${{ env.PROJECT_PATH }}
-        sed -i "s|<AssemblyVersion>.*</AssemblyVersion>|<AssemblyVersion>${{ steps.version.outputs.version-without-v }}.0</AssemblyVersion>|" ${{ env.PROJECT_PATH }}
-        sed -i "s|<FileVersion>.*</FileVersion>|<FileVersion>${{ steps.version.outputs.version-without-v }}.0</FileVersion>|" ${{ env.PROJECT_PATH }}
+      - name: Extract version from tag
+        id: version
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="${TAG#v}"
+          if [[ ! "$VERSION" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Tag '$TAG' must match vMAJOR.MINOR.PATCH[-prerelease]"
+            exit 1
+          fi
+          CORE_VERSION="${BASH_REMATCH[1]}"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "assembly_version=${CORE_VERSION}.0" >> "$GITHUB_OUTPUT"
 
-    - name: 'Install dotnet'
-      uses: actions/setup-dotnet@v1
-      with:
-        dotnet-version: '10.0.x'
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '11.0.x'
 
-    - name: 'Restore packages'
-      run: dotnet restore ${{ env.PROJECT_PATH }}
-    
-    - name: 'Build project'
-      run: dotnet build ${{ env.PROJECT_PATH }} --no-restore --configuration Release
+      - name: Restore packages
+        run: dotnet restore "${{ env.PROJECT_PATH }}"
 
-    - name: 'Pack project'
-      run: dotnet pack ${{ env.PROJECT_PATH  }} --no-restore --no-build --configuration Release --include-symbols -p:PackageVersion=${{ steps.version.outputs.version-without-v }} --output ${{ env.PACKAGE_OUTPUT_DIRECTORY }}
+      - name: Build project
+        run: >
+          dotnet build "${{ env.PROJECT_PATH }}"
+          --no-restore
+          --configuration Release
+          -p:ContinuousIntegrationBuild=true
+          -p:Version="${{ steps.version.outputs.version }}"
+          -p:AssemblyVersion="${{ steps.version.outputs.assembly_version }}"
+          -p:FileVersion="${{ steps.version.outputs.assembly_version }}"
 
-    - name: 'Push Package'
-      run: dotnet nuget push ${{ env.PACKAGE_OUTPUT_DIRECTORY }}\FMSoftlab.DataAccess.${{ steps.version.outputs.version-without-v }}.nupkg -k ${{ secrets.NUGET_AUTH_TOKEN }} -s ${{ env.NUGET_SOURCE_URL }}
+      - name: Pack project
+        run: >
+          dotnet pack "${{ env.PROJECT_PATH }}"
+          --no-restore
+          --no-build
+          --configuration Release
+          --include-symbols
+          -p:SymbolPackageFormat=snupkg
+          -p:PackageVersion="${{ steps.version.outputs.version }}"
+          -p:Version="${{ steps.version.outputs.version }}"
+          --output "${{ env.PACKAGE_OUTPUT_DIRECTORY }}"
+
+      - name: NuGet Login (Trusted Publishing)
+        id: login
+        uses: NuGet/login@v1
+        with:
+          user: ${{ vars.NUGET_USER }}
+
+      - name: Push package to NuGet.org
+        run: >
+          dotnet nuget push "${{ env.PACKAGE_OUTPUT_DIRECTORY }}/*.nupkg"
+          --api-key "${{ steps.login.outputs.NUGET_API_KEY }}"
+          --source "${{ env.NUGET_SOURCE_URL }}"
+          --skip-duplicate
