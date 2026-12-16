@@ -14,7 +14,7 @@ concurrency:
 
 env:
   PROJECT_PATH: 'FMSoftlab.DataAccess/FMSoftlab.DataAccess.csproj'
-  PACKAGE_OUTPUT_DIRECTORY: '${{ runner.temp }}/nupkgs'
+  PACKAGE_OUTPUT_DIRECTORY: './nupkgs'
   NUGET_SOURCE_URL: 'https://api.nuget.org/v3/index.json'
 
 jobs:
